@@ -178,6 +178,19 @@
             }
         });
 
+        /* Если строки-заголовка раздела нет, название понимаем по подписям колонок:
+           «Материал» → «Материалы», «Технологическая операция» / «Норма времени» →
+           «Технологические операции». Нужно для листов вроде «Рецептуры», где
+           несколько табличных частей идут подряд без названий разделов. */
+        if (!effTitle) {
+            var labelsAll = columns.map(function (c) { return U.label(c.label || ''); });
+            var hasLabel = function (re) {
+                return labelsAll.some(function (l) { return re.test(l); });
+            };
+            if (hasLabel(/^материал/)) effTitle = 'Материалы';
+            else if (hasLabel(/операц/) || hasLabel(/норм[а-яё]*\s*врем/)) effTitle = 'Технологические операции';
+        }
+
         return {
             title: effTitle,
             columns: columns.map(function (c) {
@@ -214,9 +227,12 @@
             var cells = nonEmpty(rows[i]);
             if (cells.length !== 1) continue;
             var t = toText(cells[0]);
-            if (t.length < 4 || KB.roleOf(t)) continue;
-            if (/^(итого|подпись|утвердил|расшифровка)/i.test(t)) continue;
-            var docWord = /(№|спецификац|заказ|прайс|накладн|договор|акт|счет|расчет|ведомост|отчет|перечень|реестр|список|опись|смета|заявк)/i.test(t);
+            if (t.length < 4) continue;
+            if (/^(итого|подпись|утвердил|расшифровка|всего|примечание)/i.test(t)) continue;
+            var docWord = /(№|спецификац|заказ|прайс|накладн|договор|акт|сч[её]т|расч[её]т|калькуляц|себестоимост|ведомост|отч[её]т|перечень|реестр|список|опись|смета|заявк|рецептур|затрат)/i.test(t);
+            /* Название может само содержать «стоимость», «расчёт», «количество» —
+               это ещё не повод считать его значением таблицы. */
+            if (KB.roleOf(t) && !docWord) continue;
             var nextIsTable = false;
             for (var j = i + 1; j < Math.min(rows.length, i + 5); j++) {
                 if (!nonEmpty(rows[j]).length) continue;

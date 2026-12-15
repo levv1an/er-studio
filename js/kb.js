@@ -65,7 +65,20 @@
         if (/состав|комплект|рецепт/.test(t)) return 'composition';
         if (/продукц|издели|товар|работ|услуг|позиц/.test(t)) return 'goods';
         var roles = {};
-        (section && section.columns || []).forEach(function (c) { if (c.role) roles[c.role] = true; });
+        var labels = [];
+        (section && section.columns || []).forEach(function (c) {
+            if (c.role) roles[c.role] = true;
+            var l = U.label(c.label || '');
+            if (l) labels.push(l);
+        });
+        var hasLabel = function (re) {
+            return labels.some(function (l) { return re.test(l); });
+        };
+        /* Раздел без названия (несколько табличных частей подряд) понимаем
+           по подписям колонок: «Материал», «Технологическая операция» и т.п. */
+        if (hasLabel(/^материал|^сырь/)) return 'material';
+        if (hasLabel(/операц|технологическ/) || roles.time_norm) return 'operation';
+        if (hasLabel(/^(продукц|издели|товар|готов)/)) return 'goods';
         if (roles.qty && roles.price) return 'goods';
         if (roles.qty) return 'items';
         return '';
@@ -309,7 +322,8 @@
     ];
 
     function docKind(text) {
-        var s = U.norm(text);
+        /* Имена файлов часто пишут через подчёркивания: «Заказ_на_производство». */
+        var s = U.norm(String(text == null ? '' : text).replace(/_+/g, ' '));
         var best = null, bestScore = 0;
         DOC_TYPES.forEach(function (t) {
             var score = 0;

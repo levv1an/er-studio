@@ -11,7 +11,7 @@
     var U = ER.util, KB = ER.kb, M = ER.model;
 
     function baseName(file) {
-        return String(file || '').replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '').replace(/\s*\/.*$/, '').trim();
+        return String(file || '').replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '').replace(/\s*\/.*$/, '').replace(/_+/g, ' ').trim();
     }
 
     function cap(s) { return U.capitalize(String(s || '').trim()); }
@@ -36,9 +36,17 @@
             (doc.text || '').slice(0, 400);
     }
 
+    function docKindOf(doc) {
+        /* Сначала имя файла и заголовок: в тексте расчёта встречается
+           «Заказ на производство:», и это не должно превращать расчёт
+           в производственный заказ. */
+        var own = KB.docKind((doc.file || '') + ' ' + (doc.title || ''));
+        return own || KB.docKind(docHay(doc));
+    }
+
     function classify(doc) {
         if (doc.kind === 'directory') return { id: 'directory', name: KIND_NAMES.directory };
-        var t = KB.docKind(docHay(doc));
+        var t = docKindOf(doc);
         return t ? { id: t.id, name: KIND_NAMES[t.id] || t.id } : { id: 'generic', name: KIND_NAMES.generic };
     }
 
@@ -62,26 +70,81 @@
             if (!dup) entity.src.push(rec);
         }
 
+        /* Номера строк Excel: одиночные и подряд идущие диапазоны.
+           [5, 32] -> «стр. 5, 32»; [3,4,5,6,7,22,23] -> «стр. 3–7, 22–23». */
+        function rowsDetail(nums) {
+            var uniq = [];
+            (nums || []).forEach(function (n) {
+                if (typeof n === 'number' && isFinite(n) && uniq.indexOf(n) < 0) uniq.push(n);
+            });
+            if (!uniq.length) return '';
+            uniq.sort(function (a, b) { return a - b; });
+            var parts = [];
+            var start = uniq[0], prev = uniq[0];
+            function flush() {
+                parts.push(start === prev ? String(start) : start + '–' + prev);
+            }
+            for (var i = 1; i < uniq.length; i++) {
+                var n = uniq[i];
+                if (n === prev + 1) { prev = n; continue; }
+                flush();
+                start = prev = n;
+            }
+            flush();
+            return 'стр. ' + parts.join(', ');
+        }
+
         function fieldsDetail(doc) {
             if (!doc.fields || !doc.fields.length) return '';
-            var nums = doc.fields.map(function (f) { return f.row; })
-                .filter(function (r) { return typeof r === 'number'; });
-            if (!nums.length) return '';
-            var uniq = [];
-            nums.forEach(function (n) { if (uniq.indexOf(n) < 0) uniq.push(n); });
-            uniq.sort(function (a, b) { return a - b; });
-            if (uniq.length <= 3) return 'стр. ' + uniq.join(', ');
-            return 'стр. ' + uniq[0] + '–' + uniq[uniq.length - 1];
+            return rowsDetail(doc.fields.map(function (f) { return f.row; }));
+        }
+
+        function headerDetail(doc) {
+            var d = fieldsDetail(doc);
+            return 'шапка' + (d ? ', ' + d : '');
+        }
+
+        function sectionRange(s) {
+            if (!s || typeof s.rowFrom !== 'number' || typeof s.rowTo !== 'number') return '';
+            if (s.rowTo < s.rowFrom) return '';
+            return s.rowFrom === s.rowTo ? String(s.rowFrom) : s.rowFrom + '–' + s.rowTo;
         }
 
         function sectionDetail(s) {
             if (!s) return '';
             var title = s.title ? '«' + s.title + '», ' : '';
-            if (typeof s.rowFrom === 'number' && typeof s.rowTo === 'number' && s.rowTo >= s.rowFrom) {
-                if (s.rowFrom === s.rowTo) return title + 'строка ' + s.rowFrom;
-                return title + 'строки ' + s.rowFrom + '–' + s.rowTo;
-            }
-            return title.replace(/,\s*$/, '');
+            var r = sectionRange(s);
+            if (!r) return title.replace(/,\s*$/, '');
+            return title + (/^\d+$/.test(r) ? 'строка ' : 'строки ') + r;
+        }
+
+        /* Одинаковые по названию разделы (например, несколько рецептур в одном
+           листе) собираем в одну запись: «Материалы», строки 8–12, 27–32, … */
+        function markSections(entity, doc, sections, suffix) {
+            if (!entity || !doc || !sections || !sections.length) return;
+            var groups = [];
+            sections.forEach(function (s) {
+                var title = s.title || '';
+                var g = null;
+                for (var i = 0; i < groups.length; i++) {
+                    if (groups[i].title === title) { g = groups[i]; break; }
+                }
+                if (!g) { g = { title: title, ranges: [] }; groups.push(g); }
+                var r = sectionRange(s);
+                if (r) g.ranges.push(r);
+            });
+            groups.forEach(function (g) {
+                var prefix = g.title ? '«' + g.title + '», ' : '';
+                var tail = suffix || '';
+                var detail;
+                if (g.ranges.length) {
+                    var word = g.ranges.length === 1 && /^\d+$/.test(g.ranges[0]) ? 'строка ' : 'строки ';
+                    detail = prefix + word + g.ranges.join(', ') + (tail ? ', ' + tail : '');
+                } else {
+                    detail = (prefix + tail).replace(/,\s*$/, '');
+                }
+                mark(entity, doc, detail || 'табличная часть');
+            });
         }
 
         /* ------------------------- Работа с сущностями ------------------------ */
@@ -111,22 +174,24 @@
 
         function addField(entity, field, doc) {
             var name = cap(field.name);
-            if (!name) return;
+            if (!name) return false;
+            /* Вычисляемые и служебные значения в таблицах не хранятся. */
+            if (/подпись|расшифровка|итого|^всего|^себестоимост|^стоимост|^сумма|^к оплате/i.test(name)) return false;
             var ref = KB.headerRef(name);
             if (ref) {
                 var parent = ensure(ref);
                 mark(parent, doc, 'поле «' + name + '»');
                 M.addAttr(entity, { name: name, fk: ref });
-                return;
+                return true;
             }
             var role = KB.roleOf(name);
             if (role === 'date' || role === 'number') {
                 M.addAttr(entity, { name: name, role: role });
-                return;
+                return true;
             }
-            if (/подпись|расшифровка|итого/i.test(name)) return;
-            if (name.length > 45) return;
+            if (name.length > 45) return false;
             M.addAttr(entity, { name: name, role: role || 'note' });
+            return true;
         }
 
         /* ------------------- Табличная часть → сущность позиций --------------- */
@@ -161,8 +226,7 @@
 
         /* ---------------------- Обработка документов XLSX --------------------- */
         function processDocument(doc) {
-            var hay = docHay(doc);
-            var type = KB.docKind(hay);
+            var type = docKindOf(doc);
 
             if (!type) {
                 processUnknown(doc);
@@ -175,31 +239,35 @@
             switch (type.id) {
             case 'production_order':
                 mainEntity = ensure('production_order');
-                mark(mainEntity, doc, 'шапка, ' + fieldsDetail(doc));
+                mark(mainEntity, doc, headerDetail(doc));
                 doc.fields.forEach(function (f) { addField(mainEntity, f, doc); });
+                var derived = [];
                 (doc.sections || []).forEach(function (s) {
                     var slot = KB.sectionSlot(s.title, s);
                     if (slot === 'goods' || slot === 'product') {
                         var prodItem = ensure('production_order_item');
-                        mark(prodItem, doc, sectionDetail(s));
-                        mark(ensure('nomenclature'), doc, sectionDetail(s) + ', наименования');
+                        markSections(prodItem, doc, [s]);
+                        markSections(ensure('nomenclature'), doc, [s], 'наименования');
                         ensure('specification');
                         M.addAttr(prodItem, { name: 'Спецификация', fk: 'specification' });
                     } else if (slot === 'material' || slot === 'operation') {
-                        notes.push('«' + (s.title || 'табличная часть') + '» в заказе на производство не хранится отдельно: потребность в материалах и маршрут операций выводятся из спецификации изделия.');
+                        derived.push('«' + (s.title || 'табличная часть') + '»');
                     }
                 });
+                if (derived.length) {
+                    notes.push('Табличные части ' + derived.join(' и ') + ' в заказе на производство не хранятся отдельно: потребность в материалах и маршрут операций выводятся из спецификации изделия.');
+                }
                 break;
 
             case 'customer_order':
                 mainEntity = ensure('customer_order');
-                mark(mainEntity, doc, 'шапка, ' + fieldsDetail(doc));
+                mark(mainEntity, doc, headerDetail(doc));
                 doc.fields.forEach(function (f) { addField(mainEntity, f, doc); });
                 (doc.sections || []).forEach(function (s) {
                     if (KB.sectionSlot(s.title, s) === 'goods') {
                         var custItem = ensure('customer_order_item');
-                        mark(custItem, doc, sectionDetail(s));
-                        mark(ensure('nomenclature'), doc, sectionDetail(s) + ', наименования');
+                        markSections(custItem, doc, [s]);
+                        markSections(ensure('nomenclature'), doc, [s], 'наименования');
                         if ((s.columns || []).some(function (c) { return c.role === 'discount'; })) {
                             M.addAttr(custItem, { name: 'Скидка', role: 'discount' });
                         }
@@ -213,18 +281,44 @@
 
             case 'specification':
                 mainEntity = ensure('specification');
-                mark(mainEntity, doc, 'шапка, ' + fieldsDetail(doc));
-                doc.fields.forEach(function (f) { addField(mainEntity, f, doc); });
+                var specRows = [];
+                doc.fields.forEach(function (f) {
+                    var nm = cap(f.name);
+                    /* «Рецептура» / «Изделие» / «Продукция» в шапке — ссылка на
+                       изделие, а не отдельный реквизит. */
+                    if (/^(рецептура|изделие|продукция)$/i.test(nm)) {
+                        M.addAttr(mainEntity, { name: 'Изделие', fk: 'nomenclature', role: 'name' });
+                        specRows.push(f.row);
+                        return;
+                    }
+                    /* «Выход, ед.» дублирует единицу измерения изделия из «Номенклатуры». */
+                    if (/^выход/i.test(nm)) return;
+                    if (addField(mainEntity, f, doc)) specRows.push(f.row);
+                });
+                var specHeader = rowsDetail(specRows);
+                mark(mainEntity, doc, 'шапка' + (specHeader ? ', ' + specHeader : ''));
+
+                var groups = [];
                 (doc.sections || []).forEach(function (s) {
                     var slot = KB.sectionSlot(s.title, s);
-                    if (slot === 'composition' || slot === 'material' || slot === 'operation') {
-                        var item = ensure('specification_item');
-                        mark(item, doc, sectionDetail(s));
-                        mark(ensure('nomenclature'), doc, sectionDetail(s) + ', наименования');
+                    if (slot !== 'composition' && slot !== 'material' && slot !== 'operation') return;
+                    var gk = (s.title || '') + '|' + slot;
+                    var g = null;
+                    for (var i = 0; i < groups.length; i++) {
+                        if (groups[i].key === gk) { g = groups[i]; break; }
+                    }
+                    if (!g) { g = { key: gk, sections: [] }; groups.push(g); }
+                    g.sections.push(s);
+                });
+                groups.forEach(function (g) {
+                    var item = ensure('specification_item');
+                    markSections(item, doc, g.sections);
+                    markSections(ensure('nomenclature'), doc, g.sections, 'наименования');
+                    g.sections.forEach(function (s) {
                         if ((s.columns || []).some(function (c) { return c.role === 'time_norm'; })) {
                             M.addAttr(item, { name: 'Норма времени', role: 'time_norm' });
                         }
-                    }
+                    });
                 });
                 notes.push('Материалы и технологические операции хранятся в одной таблице «Состав спецификации»: различаются видом номенклатуры, норма времени заполняется только для операций.');
                 break;
@@ -232,18 +326,13 @@
             case 'price_list':
                 var priceEnt = ensure('price');
                 var nomEnt = ensure('nomenclature');
-                (doc.sections || []).forEach(function (s) {
-                    mark(priceEnt, doc, sectionDetail(s));
-                    mark(nomEnt, doc, sectionDetail(s) + ', наименования');
-                    if ((s.columns || []).some(function (c) { return c.role === 'date'; })) {
-                        M.addAttr(priceEnt, { name: 'Дата установки', role: 'date' });
-                    }
-                });
-                if (!(doc.sections || []).length) {
+                if ((doc.sections || []).length) {
+                    markSections(priceEnt, doc, doc.sections);
+                    markSections(nomEnt, doc, doc.sections, 'наименования');
+                } else {
                     mark(priceEnt, doc, 'таблица цен');
                     mark(nomEnt, doc, 'наименования');
                 }
-                var hdr = (doc.sections && doc.sections[0] && doc.sections[0].title) || '';
                 if (!(doc.sections || []).length) notes.push('Прайс-лист распознан как таблица цен: наименование + цена.');
                 break;
 
@@ -257,7 +346,7 @@
             case 'shipment':
             case 'contract':
                 mainEntity = ensure(type.acts[0]);
-                mark(mainEntity, doc, 'шапка, ' + fieldsDetail(doc));
+                mark(mainEntity, doc, headerDetail(doc));
                 doc.fields.forEach(function (f) { addField(mainEntity, f, doc); });
                 (doc.sections || []).forEach(function (s) {
                     if (KB.sectionSlot(s.title, s) === 'goods' || KB.sectionSlot(s.title, s) === 'items') {
@@ -284,7 +373,7 @@
 
             var key = 'doc_' + U.snake(name);
             var main = ensureCustom({ key: key, name: name, tech: U.snake(name), origin: 'auto' });
-            mark(main, doc, fieldsDetail(doc) || 'документ');
+            mark(main, doc, headerDetail(doc) === 'шапка' ? 'документ' : headerDetail(doc));
             M.addAttr(main, { name: 'Код', pk: true });
             doc.fields.forEach(function (f) { addField(main, f, doc); });
             if (!M.findAttr(main, 'Номер')) M.addAttr(main, { name: 'Номер', role: 'number', unique: true });
