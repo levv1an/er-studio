@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="author" content="Бобров Н.С., группа ИСП9-31">
+<title>ER-Studio — ER-диаграмма из Excel и JSON</title>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+
+<header class="topbar">
+    <div class="brand">
+        <span class="logo">ER</span>
+        <div class="brand-text">
+            <b>ER-Studio</b>
+            <small>диаграмма из документов за минуту</small>
+        </div>
+        <span class="author-chip" title="Автор работы">ИСП9-31 · Бобров Н.С.</span>
+    </div>
+    <div class="toolbar">
+        <button class="btn ghost" id="btnDemo" title="Загрузить файлы примера">Пример</button>
+        <span class="sep"></span>
+        <button class="btn primary" id="btnDrawio" title="Скачать XML для draw.io / app.diagrams.net">draw.io</button>
+        <button class="btn" id="btnPdf" title="Печать в PDF (A3/A4)">PDF</button>
+        <button class="btn" id="btnSvg">SVG</button>
+        <button class="btn" id="btnPng">PNG</button>
+        <button class="btn" id="btnSql">SQL</button>
+        <button class="btn" id="btnMd">Пояснение</button>
+        <span class="sep"></span>
+        <button class="btn ghost" id="btnSave" title="Сохранить модель в JSON">Сохранить</button>
+        <button class="btn ghost" id="btnOpen" title="Открыть ранее сохранённую модель">Открыть</button>
+    </div>
+</header>
+
+<main>
+    <aside class="sidebar">
+        <div class="drop" id="drop">
+            <input type="file" id="fileInput" multiple accept=".xlsx,.xls,.csv,.json" hidden>
+            <div class="drop-plus">+</div>
+            <div class="drop-text">
+                <b>Перетащите файлы сюда</b>
+                <span>или нажмите, чтобы выбрать</span>
+                <em>.xlsx · .xls · .csv · .json</em>
+            </div>
+        </div>
+
+        <section class="panel">
+            <h3>Документы <span class="count" id="filesCount">0</span>
+                <button class="mini" id="btnClear" title="Очистить модель">×</button>
+            </h3>
+            <div id="files" class="file-list"></div>
+        </section>
+
+        <section class="panel">
+            <h3>Таблицы <span class="count" id="entCount">0</span>
+                <button class="mini" id="btnAddEntity" title="Добавить таблицу">+</button>
+            </h3>
+            <div id="entities" class="ent-list"></div>
+        </section>
+
+        <section class="panel" id="editorPanel"></section>
+
+        <section class="panel">
+            <h3>Проверка схемы</h3>
+            <div id="checks" class="checks"></div>
+        </section>
+
+        <p class="hint">Подсказка: таблицы можно двигать мышью, а связи
+            построятся заново.</p>
+        <p class="author-line">Студент группы ИСП9-31<br><b>Бобров Н.С.</b></p>
+    </aside>
+
+    <section class="stage">
+        <div class="stage-bar">
+            <div class="zoom">
+                <button class="zbtn" data-zoom="out" title="Уменьшить">−</button>
+                <span id="zoomLabel">100%</span>
+                <button class="zbtn" data-zoom="in" title="Увеличить">+</button>
+            </div>
+            <button class="btn small" id="btnFit">По размеру</button>
+            <label class="check"><input type="checkbox" id="chkGrid" checked> сетка</label>
+            <label class="check"><input type="checkbox" id="chkTech"> тех. имена</label>
+            <label class="check">лист
+                <select id="pageSelect">
+                    <option value="A4">A4</option>
+                    <option value="A3" selected>A3</option>
+                </select>
+            </label>
+            <button class="btn small" id="btnLayout">Авто-раскладка</button>
+            <span class="spacer"></span>
+            <span class="stat" id="stat"></span>
+        </div>
+
+        <div class="stage-body" id="stageBody">
+            <div class="diagram" id="diagram"></div>
+            <div class="empty" id="empty">
+                <div class="empty-card">
+                    <div class="empty-icon">▦</div>
+                    <h2>Загрузите документы заказчика</h2>
+                    <p>Excel-документы (.xlsx) и справочники (.json) разбираются
+                        на сущности: заказы, спецификации, цены, контрагенты.
+                        На выходе — ER-диаграмма в 3НФ, файл для draw.io,
+                        PDF и SQL-скрипт.</p>
+                    <button class="btn primary" id="btnDemo2">Показать пример</button>
+                </div>
+            </div>
+        </div>
+    </section>
+</main>
+
+<div class="modal" id="modal">
+    <div class="modal-card">
+        <header>
+            <h2>Пояснительная записка</h2>
+            <button class="x" id="modalClose">×</button>
+        </header>
+        <pre id="notesBody"></pre>
+        <footer>
+            <button class="btn small" id="btnCopyMd">Копировать</button>
+            <button class="btn small primary" id="btnDownloadMd">Скачать .md</button>
+        </footer>
+    </div>
+</div>
+
+<input type="file" id="modelInput" accept=".json" hidden>
+<div id="printArea"></div>
+
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="js/core.js"></script>
+<script src="js/kb.js"></script>
+<script src="js/parsers.js"></script>
+<script src="js/analyze.js"></script>
+<script src="js/layout.js"></script>
+<script src="js/router.js"></script>
+<script src="js/render.js"></script>
+<script src="js/export.js"></script>
+<script src="demo/demo-data.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
