@@ -124,6 +124,34 @@
     </div>
 </div>
 
+<div class="modal" id="dbModal">
+    <div class="modal-card modal-card-db">
+        <header>
+            <h2>База данных SQL Server</h2>
+            <button class="x" id="dbClose" title="Закрыть">×</button>
+        </header>
+        <div class="modal-body">
+            <div class="db-summary" id="dbSummary"></div>
+            <div class="db-field">
+                <label for="dbName">Имя базы данных</label>
+                <input type="text" id="dbName" value="ER_Studio" maxlength="64" spellcheck="false" autocomplete="off">
+                <div class="db-hint">Скрипт создаст эту базу на вашем SQL Server. Допустимы буквы, цифры и <code>_</code>.</div>
+            </div>
+            <label class="db-check" for="dbRecreate">
+                <input type="checkbox" id="dbRecreate">
+                <span>
+                    <b>Пересоздать базу, если она уже существует</b> (<code>DROP DATABASE</code>)
+                    <span class="db-hint">Скрипт не изменяет уже существующие таблицы, поэтому при смене набора документов новые поля и связи не появятся. Отметьте этот пункт, чтобы получить схему точно по текущей диаграмме. Все данные в выбранной базе будут удалены.</span>
+                </span>
+            </label>
+        </div>
+        <footer>
+            <button class="btn small" id="dbCancel">Отмена</button>
+            <button class="btn small primary" id="dbDownload">Скачать скрипт .sql</button>
+        </footer>
+    </div>
+</div>
+
 <input type="file" id="modelInput" accept=".json" hidden>
 <div id="printArea"></div>
 

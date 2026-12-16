@@ -399,6 +399,37 @@ main {
     padding: 12px 20px; border-top: 1px solid var(--line);
 }
 
+/* Диалог экспорта базы данных */
+.modal-card-db { width: min(520px, 100%); }
+.modal-body { padding: 16px 20px; font-size: 13.5px; line-height: 1.5; overflow: auto; }
+.db-summary {
+    background: #f6f9fe; border: 1px solid #e3ebf6; border-radius: 8px;
+    padding: 8px 11px; margin-bottom: 14px; font-size: 12.5px; color: #344054;
+}
+.db-field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 14px; }
+.db-field label { font-weight: 600; font-size: 12.5px; color: #344054; }
+.db-field input[type="text"] {
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+    font: 14px ui-monospace, Consolas, monospace; color: var(--ink); background: #fff;
+}
+.db-field input[type="text"]:focus {
+    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.db-hint { display: block; font-size: 12px; color: var(--muted); line-height: 1.45; }
+.db-field .db-hint { margin-top: 1px; }
+.db-check {
+    display: flex; align-items: flex-start; gap: 9px; cursor: pointer;
+    border: 1px solid var(--line); border-radius: 8px; padding: 10px 11px;
+    background: #fff; font-size: 13px;
+}
+.db-check input { margin-top: 3px; accent-color: var(--accent); flex: 0 0 auto; }
+.db-check b { font-weight: 600; }
+.db-check .db-hint { margin-top: 3px; }
+.db-check code, .db-hint code {
+    font: 12px ui-monospace, Consolas, monospace;
+    background: #f1f4f9; border-radius: 4px; padding: 0 4px;
+}
+
 /* --------------------------------- Печать ------------------------------- */
 #printArea { display: none; }
 

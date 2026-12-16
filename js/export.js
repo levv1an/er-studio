@@ -617,13 +617,29 @@
         out.push('   СУБД:  Microsoft SQL Server');
         out.push('   Сформировано в ER-Studio.');
         out.push('');
-        out.push('   Скрипт создаёт базу, ' + model.entities.length + ' таблиц(ы), ' + rels.length +
+        out.push('   Скрипт создаёт базу ' + db + ', ' + model.entities.length + ' таблиц(ы), ' + rels.length +
             ' связей, ограничения');
         out.push('   целостности и импортирует загруженные JSON-справочники.');
+        if (opts.recreate) {
+            out.push('   Внимание: база ' + db + ' пересоздаётся — существующие данные удаляются.');
+        }
         out.push('   Запускать целиком в SQL Server Management Studio (F5).');
         out.push('   ===================================================================== */');
         out.push('');
-        out.push('IF DB_ID(N\'' + String(db).replace(/'/g, '\'\'') + '\') IS NULL');
+        if (opts.recreate) {
+            out.push('/* Пересоздание базы: удаляем её целиком, чтобы схема точно');
+            out.push('   соответствовала текущей ER-диаграмме (новые таблицы, поля и связи). */');
+            out.push('USE master;');
+            out.push('GO');
+            out.push('IF DB_ID(' + nstr(db) + ') IS NOT NULL');
+            out.push('BEGIN');
+            out.push('    ALTER DATABASE ' + ident(db) + ' SET SINGLE_USER WITH ROLLBACK IMMEDIATE;');
+            out.push('    DROP DATABASE ' + ident(db) + ';');
+            out.push('END');
+            out.push('GO');
+            out.push('');
+        }
+        out.push('IF DB_ID(' + nstr(db) + ') IS NULL');
         out.push('    CREATE DATABASE ' + ident(db) + ' COLLATE Cyrillic_General_CI_AS;');
         out.push('GO');
         out.push('ALTER DATABASE ' + ident(db) + ' SET RECOVERY SIMPLE;');

@@ -328,16 +328,47 @@
         toast('SQL-скрипт скачан', 'ok');
     }
 
-    function exportDatabase() {
-        if (!requireModel()) return;
-        var sql = ER.exporter.database(state.model, state.docs, { name: 'ER_Studio' });
-        ER.exporter.download('ER_Studio.sql', sql, 'text/plain;charset=utf-8');
-        var jsonCount = (state.docs || []).filter(function (d) {
+    function jsonDirCount() {
+        return (state.docs || []).filter(function (d) {
             return d.kind === 'directory' && d.rows && d.rows.length;
         }).length;
-        toast(jsonCount
-            ? 'Скрипт базы данных скачан: таблицы, ограничения и импорт ' + jsonCount + ' JSON'
-            : 'Скрипт базы данных скачан (структура без импорта: JSON не загружен)', 'ok');
+    }
+
+    function exportDatabase() {
+        if (!requireModel()) return;
+        $('dbSummary').textContent =
+            'Таблиц: ' + state.model.entities.length +
+            ' · связей: ' + M.relations(state.model).length +
+            ' · JSON-справочников к импорту: ' + jsonDirCount();
+        var input = $('dbName');
+        input.value = 'ER_Studio';
+        $('dbRecreate').checked = false;
+        $('dbModal').classList.add('open');
+        input.focus();
+        input.select();
+    }
+
+    function closeDbDialog() {
+        $('dbModal').classList.remove('open');
+    }
+
+    function downloadDatabase() {
+        if (!requireModel()) return;
+        var input = $('dbName');
+        var name = String(input.value || '').trim();
+        if (!/^[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{0,63}$/.test(name)) {
+            toast('Имя базы: буквы, цифры и _, до 64 символов', 'err');
+            input.focus();
+            return;
+        }
+        var recreate = $('dbRecreate').checked;
+        var jsonCount = jsonDirCount();
+        var sql = ER.exporter.database(state.model, state.docs, { name: name, recreate: recreate });
+        ER.exporter.download(name + '.sql', sql, 'text/plain;charset=utf-8');
+        closeDbDialog();
+        toast('Скрипт базы ' + name + ' скачан' +
+            (jsonCount ? ': таблицы, ограничения и импорт ' + jsonCount + ' JSON' : ' (только структура: JSON не загружен)') +
+            (recreate ? '. База будет пересоздана.' : ''), 'ok');
     }
 
     function exportMd() {
@@ -520,6 +551,19 @@
         });
 
         $('modalClose').addEventListener('click', function () { $('modal').classList.remove('open'); });
+        $('dbClose').addEventListener('click', closeDbDialog);
+        $('dbCancel').addEventListener('click', closeDbDialog);
+        $('dbDownload').addEventListener('click', downloadDatabase);
+        $('dbModal').addEventListener('click', function (e) { if (e.target === $('dbModal')) closeDbDialog(); });
+        $('dbName').addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); downloadDatabase(); }
+        });
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') {
+                $('dbModal').classList.remove('open');
+                $('modal').classList.remove('open');
+            }
+        });
         $('btnDemo2').addEventListener('click', loadDemo);
         $('btnDownloadMd').addEventListener('click', exportMd);
         $('pageSelect').addEventListener('change', function () {
