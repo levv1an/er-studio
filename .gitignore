@@ -1,0 +1,7 @@
+# Резервные копии базы данных (двоичные файлы, не для репозитория)
+sql/*.bak
+
+# Служебные файлы Windows и macOS
+Thumbs.db
+desktop.ini
+.DS_Store
