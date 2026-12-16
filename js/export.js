@@ -188,6 +188,482 @@
         return out.join('\n');
     }
 
+    /* ------------------------- Скрипт базы данных -------------------------- */
+    /* Полный сценарий «Задание 2»: CREATE DATABASE, таблицы, ограничения,
+       импорт загруженных JSON-справочников и проверка. */
+
+    function ident(name) {
+        return '[' + String(name == null ? '' : name).replace(/\]/g, ']]') + ']';
+    }
+
+    function nstr(s) {
+        return 'N\'' + String(s == null ? '' : s).replace(/'/g, '\'\'') + '\'';
+    }
+
+    function safeName(s) {
+        return String(s == null ? '' : s).replace(/[^0-9A-Za-z_]/g, '_');
+    }
+
+    function orderedEntities(model) {
+        var rels = M.relations(model);
+        var depth = {};
+        model.entities.forEach(function (e) { depth[e.key] = 0; });
+        for (var pass = 0; pass < model.entities.length + 2; pass++) {
+            var changed = false;
+            rels.forEach(function (r) {
+                if (depth[r.child] < depth[r.parent] + 1) {
+                    depth[r.child] = depth[r.parent] + 1;
+                    changed = true;
+                }
+            });
+            if (!changed) break;
+        }
+        return model.entities.slice().sort(function (a, b) { return depth[a.key] - depth[b.key]; });
+    }
+
+    function checkExpr(a) {
+        var col = ident(a.tech);
+        switch (a.role) {
+        case 'qty':
+            return col + ' > 0';
+        case 'price':
+            return col + ' >= 0';
+        case 'discount':
+            return col + ' BETWEEN 0 AND 100';
+        case 'time_norm':
+            return col + ' >= 0';
+        case 'inn':
+            return col + ' IS NULL OR ' + col + ' = \'\' OR ' + col + ' NOT LIKE \'%[^0-9]%\'';
+        default:
+            return '';
+        }
+    }
+
+    function schemaLines(model) {
+        var rels = M.relations(model);
+        var byKey = {};
+        model.entities.forEach(function (e) { byKey[e.key] = e; });
+        var ordered = orderedEntities(model);
+        var out = [];
+
+        ordered.forEach(function (e) {
+            var columns = [];
+            var constraints = [];
+            var checks = [];
+            var usedNames = {};
+
+            e.attrs.forEach(function (a) {
+                var type = sqlType(a);
+                var col = ident(a.tech);
+                columns.push('    ' + col + ' ' + type +
+                    (a.pk ? ' IDENTITY (1,1) NOT NULL' : (a.fk ? ' NOT NULL' : ' NULL')));
+            });
+
+            var pk = e.attrs.filter(function (a) { return a.pk; });
+            if (pk.length) {
+                constraints.push('CONSTRAINT pk_' + safeName(e.tech) +
+                    ' PRIMARY KEY (' + pk.map(function (a) { return ident(a.tech); }).join(', ') + ')');
+            }
+
+            e.attrs.filter(function (a) { return a.unique && !a.pk; }).forEach(function (a) {
+                /* ИНН и артикул могут быть пустыми: уникальность — только
+                   для заполненных значений, поэтому ниже строится
+                   фильтруемый индекс, а не обычное ограничение UNIQUE. */
+                if (a.role === 'inn' || a.role === 'code') return;
+                constraints.push('CONSTRAINT uq_' + safeName(e.tech) + '_' + safeName(a.tech) +
+                    ' UNIQUE (' + ident(a.tech) + ')');
+            });
+
+            e.attrs.filter(function (a) { return a.fk; }).forEach(function (a) {
+                var parent = byKey[a.fk];
+                if (!parent) return;
+                var parentPk = parent.attrs.filter(function (x) { return x.pk; })[0];
+                var stem = safeName(String(a.tech).replace(/_id$/, ''));
+                var cname = 'fk_' + safeName(e.tech) + '_' + stem;
+                if (usedNames[cname]) {
+                    usedNames[cname] += 1;
+                    cname += '_' + usedNames[cname];
+                } else {
+                    usedNames[cname] = 1;
+                }
+                /* Позиция документа удаляется вместе с документом. */
+                var cascade = (e.key === parent.key + '_item') ? ' ON DELETE CASCADE' : '';
+                constraints.push('CONSTRAINT ' + cname + ' FOREIGN KEY (' + ident(a.tech) + ')' +
+                    ' REFERENCES dbo.' + parent.tech + ' (' + ident(parentPk ? parentPk.tech : parent.tech + '_id') + ')' + cascade);
+            });
+
+            e.attrs.forEach(function (a) {
+                var cond = checkExpr(a);
+                if (cond) {
+                    checks.push('CONSTRAINT ck_' + safeName(e.tech) + '_' + safeName(a.tech) +
+                        ' CHECK (' + cond + ')');
+                }
+            });
+
+            out.push('IF OBJECT_ID(N\'dbo.' + e.tech + '\', N\'U\') IS NULL');
+            out.push('BEGIN');
+            out.push('    CREATE TABLE dbo.' + e.tech);
+            out.push('    (');
+            out.push(columns.concat(constraints, checks).join(',\n'));
+            out.push('    );');
+            out.push('END');
+            out.push('GO');
+
+            e.attrs.filter(function (a) { return a.unique && !a.pk && (a.role === 'inn' || a.role === 'code'); }).forEach(function (a) {
+                var iname = 'ux_' + safeName(e.tech) + '_' + safeName(a.tech);
+                out.push('IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N\'' + iname +
+                    '\' AND object_id = OBJECT_ID(N\'dbo.' + e.tech + '\'))');
+                out.push('    CREATE UNIQUE INDEX ' + iname + ' ON dbo.' + e.tech + ' (' + ident(a.tech) + ')');
+                out.push('        WHERE ' + ident(a.tech) + ' IS NOT NULL AND ' + ident(a.tech) + ' <> \'\';');
+                out.push('GO');
+            });
+
+            e.attrs.filter(function (a) { return a.fk; }).forEach(function (a) {
+                var parent = byKey[a.fk];
+                if (!parent) return;
+                var iname = 'ix_' + safeName(e.tech) + '_' + safeName(String(a.tech).replace(/_id$/, ''));
+                out.push('IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N\'' + iname +
+                    '\' AND object_id = OBJECT_ID(N\'dbo.' + e.tech + '\'))');
+                out.push('    CREATE INDEX ' + iname + ' ON dbo.' + e.tech + ' (' + ident(a.tech) + ');');
+                out.push('GO');
+            });
+
+            out.push('');
+        });
+
+        return out;
+    }
+
+    /* ----------------------- Импорт JSON-справочников ---------------------- */
+
+    function lookupSynonyms(field) {
+        var n = ER.util.norm(field);
+        var map = {
+            type: ['type', 'тип', 'вид', 'категор'],
+            kind: ['kind', 'вид', 'тип', 'категор'],
+            unit: ['unit', 'ед', 'единиц'],
+            status: ['status', 'статус'],
+            category: ['category', 'категор'],
+            group: ['group', 'групп']
+        };
+        var keys = Object.keys(map);
+        for (var i = 0; i < keys.length; i++) {
+            var words = map[keys[i]];
+            for (var j = 0; j < words.length; j++) {
+                if (n === words[j] || n.indexOf(words[j]) === 0) return words;
+            }
+        }
+        return null;
+    }
+
+    function roleOfField(doc, field) {
+        var list = doc.jsonFields || [];
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].key === field && list[i].role) return list[i].role;
+        }
+        return ER.kb && ER.kb.roleOf ? ER.kb.roleOf(field) : '';
+    }
+
+    function matchAttr(entity, field, role, byKey, used) {
+        var lf = String(field || '').toLowerCase().trim();
+        var normalized = ER.util.norm(field);
+        var snake = ER.util.snake(field);
+        var i, a;
+
+        for (i = 0; i < entity.attrs.length; i++) {
+            a = entity.attrs[i];
+            if (used[a.tech]) continue;
+            if (String(a.tech).toLowerCase() === lf || ER.util.norm(a.name) === normalized) return a;
+        }
+        for (i = 0; i < entity.attrs.length; i++) {
+            a = entity.attrs[i];
+            if (!used[a.tech] && a.tech === snake) return a;
+        }
+
+        /* id / код в JSON — это первичный ключ сущности. */
+        if (lf === 'id' || normalized === 'код' || snake === 'id') {
+            for (i = 0; i < entity.attrs.length; i++) {
+                if (entity.attrs[i].pk && !used[entity.attrs[i].tech]) return entity.attrs[i];
+            }
+        }
+
+        if (role) {
+            for (i = 0; i < entity.attrs.length; i++) {
+                a = entity.attrs[i];
+                if (!used[a.tech] && a.role === role) return a;
+            }
+        }
+
+        /* type / вид / unit в JSON обычно ссылаются на справочник. */
+        var synonyms = lookupSynonyms(field);
+        if (synonyms) {
+            for (i = 0; i < entity.attrs.length; i++) {
+                a = entity.attrs[i];
+                if (used[a.tech] || !a.fk) continue;
+                var parent = byKey[a.fk];
+                if (!parent) continue;
+                var hay = ER.util.norm(parent.tech + ' ' + parent.name);
+                for (var s = 0; s < synonyms.length; s++) {
+                    if (hay.indexOf(synonyms[s]) >= 0) return a;
+                }
+            }
+        }
+        return null;
+    }
+
+    function jsonExpr(field, attr) {
+        var col = 'j.' + ident(field);
+        var trimmed = 'NULLIF(LTRIM(RTRIM(' + col + ')), N\'\')';
+        switch (attr.role) {
+        case 'qty':
+            return 'TRY_CAST(REPLACE(' + trimmed + ', \',\', \'.\') AS DECIMAL(15, 3))';
+        case 'price':
+            return 'TRY_CAST(REPLACE(' + trimmed + ', \',\', \'.\') AS DECIMAL(15, 2))';
+        case 'discount':
+            return 'TRY_CAST(REPLACE(' + trimmed + ', \',\', \'.\') AS DECIMAL(5, 2))';
+        case 'time_norm':
+            return 'TRY_CAST(REPLACE(' + trimmed + ', \',\', \'.\') AS DECIMAL(10, 2))';
+        case 'date':
+            return 'TRY_CAST(' + trimmed + ' AS DATE)';
+        case 'inn':
+            return 'NULLIF(LTRIM(RTRIM(' + col + ')), \'\')';
+        default:
+            return trimmed;
+        }
+    }
+
+    function lookupParentName(parent) {
+        var i;
+        for (i = 0; i < parent.attrs.length; i++) {
+            if (parent.attrs[i].role === 'name') return parent.attrs[i];
+        }
+        for (i = 0; i < parent.attrs.length; i++) {
+            if (parent.attrs[i].tech === 'name') return parent.attrs[i];
+        }
+        return null;
+    }
+
+    function jsonPath(field) {
+        return '$."' + String(field).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+    }
+
+    function importLines(model, docs) {
+        var byKey = {};
+        model.entities.forEach(function (e) { byKey[e.key] = e; });
+        var out = [];
+        var lists = (docs || []).filter(function (d) {
+            return d && d.kind === 'directory' && d.rows && d.rows.length && d.entityKey;
+        });
+        var count = 0;
+
+        lists.forEach(function (doc) {
+            var target = byKey[doc.entityKey];
+            var fields = [];
+            var seen = {};
+            doc.rows.forEach(function (row) {
+                Object.keys(row || {}).forEach(function (k) {
+                    if (!seen[k]) { seen[k] = true; fields.push(k); }
+                });
+            });
+
+            if (!target) {
+                out.push('/* Справочник «' + doc.file + '» пропущен: подходящей таблицы нет. */');
+                out.push('');
+                return;
+            }
+
+            var used = {};
+            var mapped = [];
+            var ignored = [];
+            fields.forEach(function (field) {
+                var role = roleOfField(doc, field);
+                var attr = matchAttr(target, field, role, byKey, used);
+                if (!attr) { ignored.push(field); return; }
+                used[attr.tech] = true;
+                mapped.push({
+                    field: field,
+                    attr: attr,
+                    role: role,
+                    mode: attr.pk ? 'pk' : (attr.fk ? 'lookup' : 'value')
+                });
+            });
+
+            mapped = mapped.filter(function (m) {
+                if (m.mode !== 'lookup') return true;
+                var parent = byKey[m.attr.fk];
+                var nameAttr = parent ? lookupParentName(parent) : null;
+                if (!parent || !nameAttr) {
+                    ignored.push(m.field + ' (нет справочника)');
+                    return false;
+                }
+                m.parent = parent;
+                m.parentName = nameAttr;
+                return true;
+            });
+
+            if (!mapped.length) {
+                out.push('/* Справочник «' + doc.file + '» пропущен: поля не сопоставлены с таблицей ' + target.tech + '. */');
+                out.push('');
+                return;
+            }
+
+            mapped.sort(function (a, b) {
+                return target.attrs.indexOf(a.attr) - target.attrs.indexOf(b.attr);
+            });
+            count += 1;
+            var n = count;
+
+            out.push('/* ------------------------------------------------------------------');
+            out.push('   Импорт: ' + doc.file + ' — ' + doc.rows.length + ' записей');
+            out.push('   Таблица: dbo.' + target.tech);
+            if (ignored.length) {
+                out.push('   Не хранятся (нет атрибутов): ' + ignored.join(', '));
+            }
+            out.push('   ------------------------------------------------------------------ */');
+            out.push('DECLARE @json' + n + ' NVARCHAR(MAX) = ' + nstr(JSON.stringify(doc.rows)) + ';');
+            out.push('DECLARE @log' + n + ' TABLE ([action] NVARCHAR(10) NOT NULL);');
+            out.push('');
+
+            var source = 'OPENJSON(@json' + n + ') WITH (\n' +
+                fields.map(function (f) {
+                    return '    ' + ident(f) + ' NVARCHAR(MAX) ' + nstr(jsonPath(f));
+                }).join(',\n') +
+                '\n) AS j';
+
+            var joins = [];
+            mapped.forEach(function (m, i) {
+                if (m.mode !== 'lookup') return;
+                m.alias = 'lk' + n + '_' + (i + 1);
+                out.push('INSERT INTO dbo.' + m.parent.tech + ' (' + ident(m.parentName.tech) + ')');
+                out.push('SELECT DISTINCT NULLIF(LTRIM(RTRIM(j.' + ident(m.field) + ')), N\'\')');
+                out.push('FROM ' + source);
+                out.push('WHERE NULLIF(LTRIM(RTRIM(j.' + ident(m.field) + ')), N\'\') IS NOT NULL');
+                out.push('  AND NOT EXISTS (SELECT 1 FROM dbo.' + m.parent.tech + ' AS t' +
+                    ' WHERE t.' + ident(m.parentName.tech) + ' = NULLIF(LTRIM(RTRIM(j.' + ident(m.field) + ')), N\'\'));');
+                out.push('');
+                joins.push('JOIN dbo.' + m.parent.tech + ' AS ' + m.alias + ' ON ' +
+                    m.alias + '.' + ident(m.parentName.tech) + ' = NULLIF(LTRIM(RTRIM(j.' + ident(m.field) + ')), N\'\')');
+            });
+
+            var select = [];
+            mapped.forEach(function (m) {
+                var expr;
+                if (m.mode === 'lookup') {
+                    var parentPk = m.parent.attrs.filter(function (x) { return x.pk; })[0];
+                    expr = m.alias + '.' + ident(parentPk ? parentPk.tech : m.parent.tech + '_id');
+                } else if (m.mode === 'pk' || m.attr.fk) {
+                    expr = 'TRY_CAST(j.' + ident(m.field) + ' AS INT)';
+                } else {
+                    expr = jsonExpr(m.field, m.attr);
+                }
+                select.push('    ' + expr + ' AS ' + ident(m.attr.tech));
+            });
+
+            var pkMapped = mapped.filter(function (m) { return m.mode === 'pk'; })[0] || null;
+            var nameMapped = mapped.filter(function (m) { return m.attr.role === 'name'; })[0] || null;
+            var match = pkMapped || nameMapped;
+            var cols = mapped.map(function (m) { return m.attr.tech; });
+
+            if (pkMapped) out.push('SET IDENTITY_INSERT dbo.' + target.tech + ' ON;');
+            out.push('MERGE dbo.' + target.tech + ' AS tgt');
+            out.push('USING');
+            out.push('(');
+            out.push('SELECT');
+            out.push(select.join(',\n'));
+            out.push('FROM ' + source);
+            joins.forEach(function (j) { out.push(j); });
+            if (pkMapped) {
+                out.push('WHERE TRY_CAST(j.' + ident(pkMapped.field) + ' AS INT) IS NOT NULL');
+            }
+            out.push(') AS src');
+            out.push('ON ' + (match ? 'tgt.' + ident(match.attr.tech) + ' = src.' + ident(match.attr.tech) : '1 = 0'));
+
+            var upd = cols.filter(function (c) { return !match || c !== match.attr.tech; });
+            if (upd.length) {
+                out.push('WHEN MATCHED THEN UPDATE SET ' +
+                    upd.map(function (c) { return ident(c) + ' = src.' + ident(c); }).join(', '));
+            }
+            out.push('WHEN NOT MATCHED BY TARGET THEN');
+            out.push('    INSERT (' + cols.map(ident).join(', ') + ')');
+            out.push('    VALUES (' + cols.map(function (c) { return 'src.' + ident(c); }).join(', ') + ')');
+            out.push('OUTPUT $action INTO @log' + n + ';');
+            if (pkMapped) out.push('SET IDENTITY_INSERT dbo.' + target.tech + ' OFF;');
+            out.push('');
+            out.push('DECLARE @added' + n + ' INT = (SELECT COUNT(*) FROM @log' + n + ' WHERE [action] = N\'INSERT\');');
+            out.push('DECLARE @updated' + n + ' INT = (SELECT COUNT(*) FROM @log' + n + ' WHERE [action] = N\'UPDATE\');');
+            out.push('PRINT N\'Импорт «' + String(doc.file).replace(/'/g, '\'\'') + '»: добавлено \'' +
+                ' + CAST(@added' + n + ' AS VARCHAR(10)) + N\', обновлено \' + CAST(@updated' + n + ' AS VARCHAR(10)) + N\'.\';');
+            out.push('');
+            out.push('SELECT * FROM dbo.' + target.tech +
+                (pkMapped ? ' ORDER BY ' + ident(pkMapped.attr.tech) : '') + ';');
+            out.push('GO');
+            out.push('');
+        });
+
+        return { lines: out, count: count };
+    }
+
+    function database(model, docs, opts) {
+        opts = opts || {};
+        var db = opts.name || 'ER_Studio';
+        var rels = M.relations(model);
+        var imports = importLines(model, docs);
+        var out = [];
+
+        out.push('/* =====================================================================');
+        out.push('   База данных по ER-диаграмме — Задание 2');
+        out.push('   ' + String(model.meta.title || 'Информационная система').replace(/^ER-диаграмма:\s*/i, 'ER-диаграмма: '));
+        out.push('   Автор: ' + ER.author.full);
+        out.push('   СУБД:  Microsoft SQL Server');
+        out.push('   Сформировано в ER-Studio.');
+        out.push('');
+        out.push('   Скрипт создаёт базу, ' + model.entities.length + ' таблиц(ы), ' + rels.length +
+            ' связей, ограничения');
+        out.push('   целостности и импортирует загруженные JSON-справочники.');
+        out.push('   Запускать целиком в SQL Server Management Studio (F5).');
+        out.push('   ===================================================================== */');
+        out.push('');
+        out.push('IF DB_ID(N\'' + String(db).replace(/'/g, '\'\'') + '\') IS NULL');
+        out.push('    CREATE DATABASE ' + ident(db) + ' COLLATE Cyrillic_General_CI_AS;');
+        out.push('GO');
+        out.push('ALTER DATABASE ' + ident(db) + ' SET RECOVERY SIMPLE;');
+        out.push('GO');
+        out.push('USE ' + ident(db) + ';');
+        out.push('GO');
+        out.push('SET NOCOUNT ON;');
+        out.push('SET QUOTED_IDENTIFIER ON;');
+        out.push('SET ANSI_NULLS ON;');
+        out.push('GO');
+        out.push('');
+        out.push('/* ------------------------------ Таблицы ------------------------------ */');
+        out.push('');
+        out = out.concat(schemaLines(model));
+
+        if (imports.count) {
+            out.push('/* --------------------------- Импорт данных --------------------------- */');
+            out.push('');
+            out = out.concat(imports.lines);
+        } else {
+            out.push('/* JSON-справочники не загружены — создана только структура базы. */');
+            out.push('');
+        }
+
+        out.push('/* ------------------------------ Проверка ----------------------------- */');
+        out.push('DECLARE @table_count INT = (SELECT COUNT(*) FROM sys.tables WHERE schema_id = SCHEMA_ID(N\'dbo\'));');
+        out.push('DECLARE @fk_count INT = (SELECT COUNT(*) FROM sys.foreign_keys);');
+        out.push('PRINT N\'Таблиц: \' + CAST(@table_count AS VARCHAR(10)) + N\', связей: \' + CAST(@fk_count AS VARCHAR(10)) + N\'.\';');
+        out.push('');
+        out.push('SELECT t.name AS [Таблица], SUM(p.rows) AS [Записей]');
+        out.push('FROM sys.tables AS t');
+        out.push('JOIN sys.partitions AS p ON p.object_id = t.object_id AND p.index_id IN (0, 1)');
+        out.push('WHERE t.schema_id = SCHEMA_ID(N\'dbo\')');
+        out.push('GROUP BY t.name');
+        out.push('ORDER BY t.name;');
+        out.push('GO');
+
+        return out.join('\n');
+    }
+
     /* ------------------------------ Скачивание ------------------------------ */
     function download(filename, content, mime) {
         var blob = new Blob([content], { type: mime || 'text/plain;charset=utf-8' });
@@ -236,6 +712,7 @@
     ER.exporter = {
         drawio: drawio,
         sql: sql,
+        database: database,
         download: download,
         pngFromSvg: pngFromSvg,
         PAGES: PAGES

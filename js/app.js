@@ -328,6 +328,18 @@
         toast('SQL-скрипт скачан', 'ok');
     }
 
+    function exportDatabase() {
+        if (!requireModel()) return;
+        var sql = ER.exporter.database(state.model, state.docs, { name: 'ER_Studio' });
+        ER.exporter.download('ER_Studio.sql', sql, 'text/plain;charset=utf-8');
+        var jsonCount = (state.docs || []).filter(function (d) {
+            return d.kind === 'directory' && d.rows && d.rows.length;
+        }).length;
+        toast(jsonCount
+            ? 'Скрипт базы данных скачан: таблицы, ограничения и импорт ' + jsonCount + ' JSON'
+            : 'Скрипт базы данных скачан (структура без импорта: JSON не загружен)', 'ok');
+    }
+
     function exportMd() {
         if (!requireModel()) return;
         var md = M.describe(state.model);
@@ -464,6 +476,7 @@
         $('btnSvg').addEventListener('click', exportSvg);
         $('btnPng').addEventListener('click', exportPng);
         $('btnSql').addEventListener('click', exportSql);
+        $('btnDb').addEventListener('click', exportDatabase);
         $('btnMd').addEventListener('click', showNotes);
         $('btnSave').addEventListener('click', function () {
             ER.exporter.download(baseName() + '.json', JSON.stringify(state.model, null, 2), 'application/json');
